@@ -1,0 +1,48 @@
+{% extends "layout.html" %}
+
+{% block title %}Upcoming Trains{% endblock %}
+
+{% block main %}
+<a class="back-link" href="/">← New search</a>
+<h1>{{ origin }} → {{ destination }}</h1>
+<p class="subheading">{{ travel_date.strftime("%A, %B %d, %Y") }} · Departing after {{ searched_after }} until 2:00 AM next day</p>
+
+{% if results %}
+<div class="table-wrapper">
+    <table>
+        <thead>
+            <tr>
+                <th>Train</th>
+                <th>Departure</th>
+                <th>Arrival</th>
+                <th>Type</th>
+                <th>Destination</th>
+                <th>Travel time</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for train in results %}
+            <tr>
+                <td class="strong">{{ train.train_number }}</td>
+                <td class="strong">{{ train.departure_seconds | gtfs_time }}</td>
+                <td>{{ train.arrival_seconds | gtfs_time }}</td>
+                <td>
+                    <span class="fare-pill {{ 'peak' if train.fare_type == 'Peak' else 'non-peak' }}">
+                        {{ train.fare_type }}
+                    </span>
+                </td>
+                <td>{{ train.trip_headsign or destination }}</td>
+                <td>{{ train.travel_seconds | duration }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+<p class="footnote">
+    Scheduled times from the downloaded MTA GTFS feed; real-time delays are not yet included.
+    Peak/non-peak classification uses weekday rush-hour rules, but holiday detection is not yet implemented.
+</p>
+{% else %}
+<div class="notice">No direct scheduled trips were found after this time. Try an earlier time or another date.</div>
+{% endif %}
+{% endblock %}

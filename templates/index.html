@@ -1,0 +1,67 @@
+{% extends "layout.html" %}
+
+{% block title %}Metro-North Train Tracker{% endblock %}
+
+{% block main %}
+<section class="hero">
+    <p class="eyebrow">Metro-North Train Tracker</p>
+    <h1>When's the next Metro-North train?</h1>
+    <p class="intro">Search scheduled direct trips using the MTA Metro-North GTFS feed.</p>
+    <p class="intro">Original data sourced from MTA timetables <a href="https://www.mta.info/agency/metro-north-railroad/schedules" target="_blank">here</a>.</p>
+</section>
+
+{% if not db_exists %}
+<div class="notice">
+    <strong>Setup needed:</strong> Place <code>gtfsmnr.zip</code> in <code>data/</code>,
+    then run <code>python import_gtfs.py</code>.
+</div>
+{% endif %}
+
+<form class="search-card" action="/trains" method="get">
+    <div class="station-swap-grid">
+        <div class="station-fields">
+            <label for="origin">From</label>
+            <select id="origin" name="origin" required>
+                {% if stations %}
+                    {% for station in stations %}
+                    <option value="{{ station }}" {% if station == "New Haven" %}selected{% endif %}>{{ station }}</option>
+                    {% endfor %}
+                {% else %}
+                    <option value="New Haven" selected>New Haven</option>
+                {% endif %}
+            </select>
+
+            <label for="destination">To</label>
+            <select id="destination" name="destination" required>
+                {% if stations %}
+                    {% for station in stations %}
+                    <option value="{{ station }}" {% if station == "Grand Central" %}selected{% endif %}>{{ station }}</option>
+                    {% endfor %}
+                {% else %}
+                    <option value="Grand Central" selected>Grand Central</option>
+                {% endif %}
+            </select>
+        </div>
+
+        <button class="swap-button" type="button" id="swap-stations" aria-label="Swap origin and destination">
+            ⇅
+            <span>Swap</span>
+        </button>
+    </div>
+
+    <div class="two-columns">
+        <div>
+            <label for="date">Date</label>
+            <input id="date" name="date" type="date">
+        </div>
+        <div>
+            <label for="time">Depart after</label>
+            <input id="time" name="time" type="time">
+        </div>
+    </div>
+
+    <button type="submit">Find trains</button>
+</form>
+
+<script src="{{ url_for('static', filename='swap.js') }}"></script>
+{% endblock %}
