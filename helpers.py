@@ -1,6 +1,6 @@
 import re
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 
@@ -16,7 +16,10 @@ NYC_TERMINAL_KEYWORDS = [
     "grand central terminal",
 ]
 
-# 26 hours past midnight is 2:00 AM the next day
+SECONDS_PER_DAY = 24 * 3600
+
+# A displayed service day begins at 2:00 AM and ends at 2:00 AM on the following calendar date.
+SERVICE_DAY_START = 0 * 3600
 END_OF_SERVICE_DAY = 26 * 3600
 
 # Convert a GTFS HH:MM:SS time to seconds after midnight.
@@ -211,67 +214,99 @@ def train_number_from_trip(row: sqlite3.Row) -> str:
 
 # This is the big query search that digs into the Metro North database created by import_gtfs.py.
 # It searches for all trains that depart a specific station, arrive at a certain station, with some date and time constraints, and ordered by departure time.
-def find_upcoming_trains(
-    db_path: Path,
-    origin: str,
-    destination: str,
-    travel_date: date,
-    after_seconds: int,
-    end_seconds: int = END_OF_SERVICE_DAY
-) -> tuple[list[dict], str, str]:
+def find_upcoming_trains(db_path: Path, origin: str, destination: str, travel_date: date, after_seconds: int, end_seconds: int = END_OF_SERVICE_DAY) -> tuple[list[dict], str, str]:
     with connect(db_path) as db:
         origin_ids, origin_name = _find_stop_ids(db, origin)
         destination_ids, destination_name = _find_stop_ids(db, destination)
-        services = active_service_ids(db, travel_date)
-
-        if not services:
-            return [], origin_name, destination_name
 
         origin_marks = ",".join("?" for _ in origin_ids)
         destination_marks = ",".join("?" for _ in destination_ids)
-        service_marks = ",".join("?" for _ in services)
 
-        query = f"""
-            SELECT
-                t.trip_id,
-                t.trip_short_name,
-                t.trip_headsign,
-                t.route_id,
-                start.departure_seconds,
-                finish.arrival_seconds,
-                finish.arrival_seconds - start.departure_seconds AS travel_seconds
-            FROM trips AS t
-            JOIN stop_times AS start ON start.trip_id = t.trip_id
-            JOIN stop_times AS finish ON finish.trip_id = t.trip_id
-            WHERE start.stop_id IN ({origin_marks})
-              AND finish.stop_id IN ({destination_marks})
-              AND CAST(start.stop_sequence AS INTEGER) < CAST(finish.stop_sequence AS INTEGER)
-              AND t.service_id IN ({service_marks})
-              AND start.departure_seconds >= ?
-              AND start.departure_seconds < ?
-            ORDER BY start.departure_seconds
-        """
+        def query_rows(services: set[str], start_seconds: int, stop_seconds: int) -> list[sqlite3.Row]:
+            if not services or start_seconds >= stop_seconds:
+                return []
 
-        parameters = (
-            origin_ids
-            + destination_ids
-            + sorted(services)
-            + [after_seconds, end_seconds]
-        )
+            service_marks = ",".join("?" for _ in services)
 
-        rows = db.execute(query, parameters).fetchall()
+            query = f"""
+                SELECT
+                    t.trip_id,
+                    t.trip_short_name,
+                    t.trip_headsign,
+                    t.route_id,
+                    start.departure_seconds,
+                    finish.arrival_seconds,
+                    finish.arrival_seconds
+                        - start.departure_seconds AS travel_seconds
+                FROM trips AS t
+                JOIN stop_times AS start
+                    ON start.trip_id = t.trip_id
+                JOIN stop_times AS finish
+                    ON finish.trip_id = t.trip_id
+                WHERE start.stop_id IN ({origin_marks})
+                  AND finish.stop_id IN ({destination_marks})
+                  AND CAST(start.stop_sequence AS INTEGER)
+                      < CAST(finish.stop_sequence AS INTEGER)
+                  AND t.service_id IN ({service_marks})
+                  AND start.departure_seconds >= ?
+                  AND start.departure_seconds < ?
+                ORDER BY start.departure_seconds
+            """
+
+            parameters = (origin_ids + destination_ids + sorted(services) + [start_seconds, stop_seconds])
+
+            return db.execute(query, parameters).fetchall()
+
+        # Part 1: selected calendar date, beginning no earlier than 2:00 AM
+        # This prevents Tuesday 12:xx and 1:xx AM trains from appearing in Tuesday's displayed service day
+        current_services = active_service_ids(db, travel_date)
+
+        current_start = max(after_seconds, SERVICE_DAY_START)
+
+        current_rows = query_rows(current_services, current_start, end_seconds)
+
+        tagged_rows = [{"row": row, "offset": 0, "actual_date": travel_date} for row in current_rows]
+
+        # Part 2: 12:00 AM through 2:00 AM on the next calendar date
+        # These rows belong at the bottom of the selected service day
+        next_date = travel_date + timedelta(days=1)
+        next_services = active_service_ids(db, next_date)
+
+        next_day_cutoff = end_seconds - SECONDS_PER_DAY
+
+        next_rows = query_rows(next_services, 0, next_day_cutoff)
+
+        tagged_rows.extend({"row": row, "offset": SECONDS_PER_DAY, "actual_date": next_date} for row in next_rows)
+
+    # Convert next-date 00:xx departures into 24:xx internally so they sort after the selected date's evening trains
+    tagged_rows.sort(key=lambda item: (item["row"]["departure_seconds"] + item["offset"]))
 
     results = []
-    for row in rows:
+    seen_trains = set()
+
+    for item in tagged_rows:
+        row = item["row"]
+        offset = item["offset"]
+        actual_date = item["actual_date"]
+
+        departure_seconds = row["departure_seconds"] + offset
+        arrival_seconds = row["arrival_seconds"] + offset
+        train_number = train_number_from_trip(row)
+
+        # Some feeds may represent an after-midnight trip both as 24:xx on the selected date and 00:xx on the following date
+        duplicate_key = (train_number, row["route_id"], departure_seconds, arrival_seconds)
+
+        if duplicate_key in seen_trains:
+            continue
+
+        seen_trains.add(duplicate_key)
+
         result = dict(row)
-        result["train_number"] = train_number_from_trip(row)
-        result["fare_type"] = classify_fare_type(
-            origin_name=origin_name,
-            destination_name=destination_name,
-            departure_seconds=row["departure_seconds"],
-            arrival_seconds=row["arrival_seconds"],
-            travel_date=travel_date,
-        )
+        result["departure_seconds"] = departure_seconds
+        result["arrival_seconds"] = arrival_seconds
+        result["train_number"] = train_number
+        result["fare_type"] = classify_fare_type(origin_name=origin_name, destination_name=destination_name, departure_seconds=row["departure_seconds"], arrival_seconds=row["arrival_seconds"], travel_date=actual_date)
+
         results.append(result)
 
     return results, origin_name, destination_name
