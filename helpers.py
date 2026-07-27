@@ -257,8 +257,7 @@ def find_upcoming_trains(db_path: Path, origin: str, destination: str, travel_da
 
             return db.execute(query, parameters).fetchall()
 
-        # Part 1: selected calendar date, beginning no earlier than 2:00 AM
-        # This prevents Tuesday 12:xx and 1:xx AM trains from appearing in Tuesday's displayed service day
+        # Selected calendar date, beginning no earlier than specified start time (midnight)
         current_services = active_service_ids(db, travel_date)
 
         current_start = max(after_seconds, SERVICE_DAY_START)
@@ -267,8 +266,7 @@ def find_upcoming_trains(db_path: Path, origin: str, destination: str, travel_da
 
         tagged_rows = [{"row": row, "offset": 0, "actual_date": travel_date} for row in current_rows]
 
-        # Part 2: 12:00 AM through 2:00 AM on the next calendar date
-        # These rows belong at the bottom of the selected service day
+        # 12:00 AM through 2:00 AM on the next calendar date, appearing at the bottom of the selected service day
         next_date = travel_date + timedelta(days=1)
         next_services = active_service_ids(db, next_date)
 
