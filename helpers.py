@@ -18,7 +18,7 @@ NYC_TERMINAL_KEYWORDS = [
 
 SECONDS_PER_DAY = 24 * 3600
 
-# A displayed service day begins at 2:00 AM and ends at 2:00 AM on the following calendar date.
+# A displayed service day begins at midnight and ends at 2:00 AM on the following calendar date.
 SERVICE_DAY_START = 0 * 3600
 END_OF_SERVICE_DAY = 26 * 3600
 
